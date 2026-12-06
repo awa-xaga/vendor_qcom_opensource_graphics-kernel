@@ -49,6 +49,9 @@ endif
 ifeq ($(CONFIG_ARCH_KONA), y)
         include $(KGSL_PATH)/config/gki_kona.conf
 endif
+ifeq ($(CONFIG_ARCH_SDM845), y)
+	include $(KGSL_PATH)/config/gki_sdm845.conf
+endif
 ifeq ($(CONFIG_ARCH_TRINKET), y)
 	include $(KGSL_PATH)/config/gki_trinket.conf
 endif
