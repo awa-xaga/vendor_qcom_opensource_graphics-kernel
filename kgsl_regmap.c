@@ -22,6 +22,12 @@ static int kgsl_regmap_init_region(struct kgsl_regmap *regmap,
 {
 	void __iomem *ptr;
 
+	if (res->end < res->start || res->start < regmap->base->start ||
+			resource_size(res) < 4 || (res->start & 3) ||
+			(resource_size(res) & 3) || (resource_size(res) >> 2) > U32_MAX ||
+			((res->end - regmap->base->start) >> 2) > U32_MAX)
+		return -EINVAL;
+
 	ptr = devm_ioremap(&pdev->dev, res->start, resource_size(res));
 	if (!ptr)
 		return -ENOMEM;
