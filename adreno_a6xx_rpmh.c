@@ -5,6 +5,7 @@
  */
 
 #include <linux/types.h>
+#include <asm/unaligned.h>
 #include <soc/qcom/cmd-db.h>
 #include <soc/qcom/tcs.h>
 
@@ -16,7 +17,7 @@
 
 struct rpmh_arc_vals {
 	u32 num;
-	const u16 *val;
+	u16 val[MAX_GX_LEVELS];
 };
 
 struct bcm {
@@ -47,11 +48,39 @@ struct rpmh_bw_votes {
 #define ARC_VOTE_SET(pri, sec, vlvl) \
 	((((vlvl) & 0xFFFF) << 16) | (((sec) & 0xFF) << 8) | ((pri) & 0xFF))
 
-static int rpmh_arc_cmds(struct rpmh_arc_vals *arc, const char *res_id)
+static int rpmh_arc_cmds(struct device *dev, struct rpmh_arc_vals *arc,
+		const char *res_id)
 {
 	size_t len = 0;
+	const u8 *data;
+	u32 i, addr;
+	int type;
 
-	arc->val = cmd_db_read_aux_data(res_id, &len);
+	memset(arc, 0, sizeof(*arc));
+	data = cmd_db_read_aux_data(res_id, &len);
+	if (IS_ERR(data)) {
+		dev_err(dev, "ARC %s AUX query failed: %ld\n", res_id,
+			PTR_ERR(data));
+		return PTR_ERR(data);
+	}
+	if (!data || !len || len % sizeof(u16) || len > sizeof(arc->val)) {
+		dev_err(dev, "ARC %s invalid AUX length: %zu\n", res_id, len);
+		return -EINVAL;
+	}
+	type = cmd_db_read_slave_id(res_id);
+	addr = cmd_db_read_addr(res_id);
+	if (type != CMD_DB_HW_ARC || !addr) {
+		dev_err(dev, "ARC %s invalid address %#x or type %d\n",
+			res_id, addr, type);
+		return -EINVAL;
+	}
+	for (i = 0; i < len / sizeof(u16); i++)
+		arc->val[i] = get_unaligned_le16(data + i * sizeof(u16));
+	if (arc->val[0]) {
+		dev_err(dev, "ARC %s nonzero off corner: %u\n", res_id,
+			arc->val[0]);
+		return -EINVAL;
+	}
 
 	/*
 	 * cmd_db_read_aux_data() gives us a zero-padded table of
@@ -64,6 +93,12 @@ static int rpmh_arc_cmds(struct rpmh_arc_vals *arc, const char *res_id)
 		if (arc->val[arc->num - 1] != 0 &&  arc->val[arc->num] == 0)
 			break;
 	}
+	for (i = 1; i < arc->num; i++)
+		if (arc->val[i] < arc->val[i - 1]) {
+			dev_err(dev, "ARC %s descending corner %u: %u < %u\n",
+				res_id, i, arc->val[i], arc->val[i - 1]);
+			return -EINVAL;
+		}
 
 	return 0;
 }
@@ -130,11 +165,7 @@ static void tcs_cmd_data(struct bcm *bcms, int count, u32 ab, u32 ib,
 		if (i == count - 1 || bcms[i].vcd != bcms[i + 1].vcd)
 			commit = true;
 
-		/*
-		 * On a660, the "ACV" y vote should be 0x08 if there is a valid
-		 * vote and 0x00 if not. This is kind of hacky and a660 specific
-		 * but we can clean it up when we add a new target
-		 */
+		/* A630 and A660 use bit 3 for the APPS ACV vote. */
 		if (bcms[i].fixed) {
 			if (!ab && !ib)
 				data[i] = BCM_TCS_CMD(commit, false, 0x0, 0x0);
@@ -143,21 +174,19 @@ static void tcs_cmd_data(struct bcm *bcms, int count, u32 ab, u32 ib,
 			continue;
 		}
 
-		/* Multiple the bandwidth by the width of the connection */
-		avg = ((u64) ab) * bcms[i].width;
+		/* Convert KBps to bytes/s before dividing, as in msm_bus. */
+		avg = (u64)ab * 1000 * bcms[i].width;
 
 		/* And then divide by the total width across channels */
 		do_div(avg, bcms[i].buswidth * bcms[i].channels);
 
-		peak = ((u64) ib) * bcms[i].width;
+		peak = (u64)ib * 1000 * bcms[i].width;
 		do_div(peak, bcms[i].buswidth);
 
-		/* Input bandwidth value is in KBps */
-		x = avg * 1000ULL;
+		x = avg;
 		do_div(x, bcms[i].unit);
 
-		/* Input bandwidth value is in KBps */
-		y = peak * 1000ULL;
+		y = peak;
 		do_div(y, bcms[i].unit);
 
 		/*
@@ -196,17 +225,22 @@ static void free_rpmh_bw_votes(struct rpmh_bw_votes *votes)
 }
 
 /* Build the votes table from the specified bandwidth levels */
-static struct rpmh_bw_votes *build_rpmh_bw_votes(struct bcm *bcms,
+static struct rpmh_bw_votes *build_rpmh_bw_votes(struct device *dev, struct bcm *bcms,
 		int bcm_count, u32 *levels, int levels_count)
 {
 	struct rpmh_bw_votes *votes;
-	int i;
+	int i, j, ret;
+
+	if (bcm_count <= 0 || bcm_count > MAX_BW_CMDS ||
+			levels_count <= 0 || levels_count > MAX_BW_LEVELS ||
+			IS_ERR_OR_NULL(levels))
+		return ERR_PTR(-EINVAL);
 
 	votes = kzalloc(sizeof(*votes), GFP_KERNEL);
 	if (!votes)
 		return ERR_PTR(-ENOMEM);
 
-	votes->addrs = kcalloc(bcm_count, sizeof(*votes->cmds), GFP_KERNEL);
+	votes->addrs = kcalloc(bcm_count, sizeof(*votes->addrs), GFP_KERNEL);
 	if (!votes->addrs) {
 		free_rpmh_bw_votes(votes);
 		return ERR_PTR(-ENOMEM);
@@ -227,12 +261,48 @@ static struct rpmh_bw_votes *build_rpmh_bw_votes(struct bcm *bcms,
 		const struct bcm_data *data;
 
 		data = cmd_db_read_aux_data(bcms[i].name, &l);
+		if (IS_ERR(data)) {
+			ret = PTR_ERR(data);
+			dev_err(dev, "BCM %s AUX query failed: %d\n", bcms[i].name, ret);
+			goto error;
+		}
+		if (!data || l < sizeof(*data) ||
+				cmd_db_read_slave_id(bcms[i].name) != CMD_DB_HW_BCM) {
+			dev_err(dev, "BCM %s invalid AUX length %zu or type %d\n",
+				bcms[i].name, l, cmd_db_read_slave_id(bcms[i].name));
+			ret = -EINVAL;
+			goto error;
+		}
 
 		votes->addrs[i] = cmd_db_read_addr(bcms[i].name);
 
-		bcms[i].unit = le32_to_cpu(data->unit);
-		bcms[i].width = le16_to_cpu(data->width);
+		bcms[i].unit = get_unaligned_le32(&data->unit);
+		bcms[i].width = get_unaligned_le16(&data->width);
 		bcms[i].vcd = data->vcd;
+		if (!votes->addrs[i] || (votes->addrs[i] & 3) ||
+				bcms[i].vcd >= 16 ||
+				(!bcms[i].fixed && (!bcms[i].unit || !bcms[i].width ||
+				 !bcms[i].buswidth || !bcms[i].channels))) {
+			dev_err(dev, "BCM %s invalid address %#x unit %u width %u VCD %u fixed %u\n",
+				bcms[i].name, votes->addrs[i], bcms[i].unit,
+				bcms[i].width, bcms[i].vcd, bcms[i].fixed);
+			ret = -EINVAL;
+			goto error;
+		}
+		/* Fixed ACV votes use bit 3, never these conversion factors. */
+	}
+
+	/* The 4.19 query path groups commands by the real cmd-db VCD. */
+	for (i = 1; i < bcm_count; i++) {
+		struct bcm bcm = bcms[i];
+		u32 addr = votes->addrs[i];
+
+		for (j = i; j > 0 && bcms[j - 1].vcd > bcm.vcd; j--) {
+			bcms[j] = bcms[j - 1];
+			votes->addrs[j] = votes->addrs[j - 1];
+		}
+		bcms[j] = bcm;
+		votes->addrs[j] = addr;
 	}
 
 	for (i = 0; i < bcm_count; i++) {
@@ -251,6 +321,9 @@ static struct rpmh_bw_votes *build_rpmh_bw_votes(struct bcm *bcms,
 	}
 
 	return votes;
+error:
+	free_rpmh_bw_votes(votes);
+	return ERR_PTR(ret);
 }
 
 /*
@@ -288,6 +361,9 @@ static int setup_cx_arc_votes(struct adreno_device *adreno_dev,
 
 	ret = setup_volt_dependency_tbl(cx_votes, pri_rail,
 			sec_rail, gmu_cx_vlvl, table->gmu_level_num);
+	if (ret)
+		dev_err(&gmu->pdev->dev, "GMU CX corners %u/%u exceed ARC maximum %u\n",
+			vlvls[0], vlvls[1], pri_rail->val[pri_rail->num - 1]);
 	if (!ret) {
 		for (i = 0; i < table->gmu_level_num; i++)
 			table->cx_votes[i].vote = cx_votes[i];
@@ -344,8 +420,8 @@ static int setup_gx_arc_votes(struct adreno_device *adreno_dev,
 	/* Add the zero powerlevel for the perf table */
 	table->gpu_level_num = device->pwrctrl.num_pwrlevels + 1;
 
-	if (table->gpu_level_num > pri_rail->num ||
-		table->gpu_level_num > ARRAY_SIZE(vlvl_tbl)) {
+	if (!pwr->num_pwrlevels || table->gpu_level_num >
+			ARRAY_SIZE(table->gx_votes)) {
 		dev_err(&gmu->pdev->dev,
 			"Defined more GPU DCVS levels than RPMh can support\n");
 		return -ERANGE;
@@ -377,6 +453,9 @@ static int setup_gx_arc_votes(struct adreno_device *adreno_dev,
 
 	ret = setup_volt_dependency_tbl(gx_votes, pri_rail,
 			sec_rail, vlvl_tbl, table->gpu_level_num);
+	if (ret)
+		dev_err(&gmu->pdev->dev, "GPU GX corners exceed ARC maximum %u\n",
+			pri_rail->val[pri_rail->num - 1]);
 	if (!ret) {
 		for (i = 0; i < table->gpu_level_num; i++)
 			table->gx_votes[i].vote = gx_votes[i];
@@ -397,15 +476,15 @@ static int build_dcvs_table(struct adreno_device *adreno_dev)
 	if (ret)
 		return ret;
 
-	ret = rpmh_arc_cmds(&gx_arc, "gfx.lvl");
+	ret = rpmh_arc_cmds(&gmu->pdev->dev, &gx_arc, "gfx.lvl");
 	if (ret)
 		return ret;
 
-	ret = rpmh_arc_cmds(&cx_arc, "cx.lvl");
+	ret = rpmh_arc_cmds(&gmu->pdev->dev, &cx_arc, "cx.lvl");
 	if (ret)
 		return ret;
 
-	ret = rpmh_arc_cmds(&mx_arc, "mx.lvl");
+	ret = rpmh_arc_cmds(&gmu->pdev->dev, &mx_arc, "mx.lvl");
 	if (ret)
 		return ret;
 
@@ -422,14 +501,27 @@ static int build_dcvs_table(struct adreno_device *adreno_dev)
  * to access DDR. For each bus level we will generate a vote each BC
  */
 static struct bcm a660_ddr_bcms[] = {
-	{ .name = "SH0", .buswidth = 16 },
-	{ .name = "MC0", .buswidth = 4 },
-	{ .name = "ACV", .fixed = true },
+	{ .name = "SH0", .buswidth = 16, .channels = 1 },
+	{ .name = "MC0", .buswidth = 4, .channels = 1 },
+	{ .name = "ACV", .buswidth = 4, .channels = 1, .fixed = true },
 };
 
 /* Same as above, but for the CNOC BCMs */
 static struct bcm a660_cnoc_bcms[] = {
-	{ .name = "CN0", .buswidth = 4 },
+	{ .name = "CN0", .buswidth = 4, .channels = 1 },
+};
+
+/* SDM845 4.19: GFX3D -> LLCC -> EBI, and GFX3D -> SNOC_CNOC. */
+static const struct bcm a630_ddr_bcms[] = {
+	{ .name = "SH0", .buswidth = 16, .channels = 4 },
+	{ .name = "MC0", .buswidth = 4, .channels = 4 },
+	{ .name = "ACV", .buswidth = 4, .channels = 4, .fixed = true },
+};
+
+static const struct bcm a630_cnoc_bcms[] = {
+	{ .name = "SH2", .buswidth = 8, .channels = 1 },
+	{ .name = "SN15", .buswidth = 8, .channels = 1 },
+	{ .name = "SN3", .buswidth = 8, .channels = 1 },
 };
 
 static void build_bw_table_cmd(struct hfi_bwtable_cmd *cmd,
@@ -452,7 +544,7 @@ static void build_bw_table_cmd(struct hfi_bwtable_cmd *cmd,
 		return;
 
 	cmd->cnoc_cmds_num = cnoc->num_cmds;
-		cmd->cnoc_wait_bitmask = cnoc->wait_bitmask;
+	cmd->cnoc_wait_bitmask = cnoc->wait_bitmask;
 
 	for (i = 0; i < cnoc->num_cmds; i++)
 		cmd->cnoc_cmd_addrs[i] = cnoc->addrs[i];
@@ -469,10 +561,19 @@ static int build_bw_table(struct adreno_device *adreno_dev)
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	struct rpmh_bw_votes *ddr, *cnoc = NULL;
 	u32 *cnoc_table;
-	u32 count;
+	int count = 0;
+	struct bcm ddr_bcms[ARRAY_SIZE(a660_ddr_bcms)];
+	struct bcm cnoc_bcms[ARRAY_SIZE(a630_cnoc_bcms)];
+	int cnoc_count;
 	int ret;
 
-	ddr = build_rpmh_bw_votes(a660_ddr_bcms, ARRAY_SIZE(a660_ddr_bcms),
+	memcpy(ddr_bcms, adreno_is_a630(adreno_dev) ?
+		a630_ddr_bcms : a660_ddr_bcms, sizeof(ddr_bcms));
+	cnoc_count = adreno_is_a630(adreno_dev) ?
+		ARRAY_SIZE(a630_cnoc_bcms) : ARRAY_SIZE(a660_cnoc_bcms);
+	memcpy(cnoc_bcms, adreno_is_a630(adreno_dev) ?
+		a630_cnoc_bcms : a660_cnoc_bcms, cnoc_count * sizeof(*cnoc_bcms));
+	ddr = build_rpmh_bw_votes(&gmu->pdev->dev, ddr_bcms, ARRAY_SIZE(ddr_bcms),
 		pwr->ddr_table, pwr->ddr_table_count);
 	if (IS_ERR(ddr))
 		return PTR_ERR(ddr);
@@ -480,27 +581,39 @@ static int build_bw_table(struct adreno_device *adreno_dev)
 	cnoc_table = kgsl_bus_get_table(device->pdev, "qcom,bus-table-cnoc",
 		&count);
 
-	if (count > 0)
-		cnoc = build_rpmh_bw_votes(a660_cnoc_bcms,
-			ARRAY_SIZE(a660_cnoc_bcms), cnoc_table, count);
+	if (IS_ERR(cnoc_table)) {
+		ret = PTR_ERR(cnoc_table);
+		dev_err(&gmu->pdev->dev, "CNOC bandwidth property failed: %d\n", ret);
+		goto out;
+	}
+	if (count != MAX_CNOC_LEVELS || cnoc_count > MAX_CNOC_CMDS) {
+		dev_err(&gmu->pdev->dev, "CNOC invalid level count %d or command count %d\n",
+			count, cnoc_count);
+		kfree(cnoc_table);
+		ret = -EINVAL;
+		goto out;
+	}
+	cnoc = build_rpmh_bw_votes(&gmu->pdev->dev, cnoc_bcms, cnoc_count, cnoc_table, count);
 
 	kfree(cnoc_table);
 
 	if (IS_ERR(cnoc)) {
-		free_rpmh_bw_votes(ddr);
-		return PTR_ERR(cnoc);
+		ret = PTR_ERR(cnoc);
+		cnoc = NULL;
+		goto out;
 	}
 
 	ret = CMD_MSG_HDR(gmu->hfi.bw_table, H2F_MSG_BW_VOTE_TBL);
 	if (ret)
-		return ret;
+		goto out;
 
 	build_bw_table_cmd(&gmu->hfi.bw_table, ddr, cnoc);
 
+out:
 	free_rpmh_bw_votes(ddr);
 	free_rpmh_bw_votes(cnoc);
 
-	return 0;
+	return ret;
 }
 
 int a6xx_build_rpmh_tables(struct adreno_device *adreno_dev)

@@ -503,6 +503,10 @@ static int a6xx_hfi_send_dcvstbl_v1(struct adreno_device *adreno_dev)
 	};
 	int i, ret;
 
+	if (table->gpu_level_num > ARRAY_SIZE(cmd.gx_votes) ||
+			table->gmu_level_num > ARRAY_SIZE(cmd.cx_votes))
+		return -ERANGE;
+
 	ret = CMD_MSG_HDR(cmd, H2F_MSG_PERF_TBL);
 	if (ret)
 		return ret;
@@ -512,10 +516,8 @@ static int a6xx_hfi_send_dcvstbl_v1(struct adreno_device *adreno_dev)
 		cmd.gx_votes[i].freq = table->gx_votes[i].freq;
 	}
 
-	cmd.cx_votes[0].vote = table->cx_votes[0].vote;
-	cmd.cx_votes[0].freq = table->cx_votes[0].freq;
-	cmd.cx_votes[1].vote = table->cx_votes[1].vote;
-	cmd.cx_votes[1].freq = table->cx_votes[1].freq;
+	for (i = 0; i < table->gmu_level_num; i++)
+		cmd.cx_votes[i] = table->cx_votes[i];
 
 	return a6xx_hfi_send_generic_req(adreno_dev, &cmd, sizeof(cmd));
 }
