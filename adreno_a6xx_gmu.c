@@ -29,6 +29,11 @@
 #include "kgsl_trace.h"
 #include "kgsl_util.h"
 
+static bool early_rsc_comparison;
+module_param(early_rsc_comparison, bool, 0400);
+MODULE_PARM_DESC(early_rsc_comparison,
+		 "Enable the diagnostic A630 early RSC boot sequence");
+
 #define ARC_VOTE_GET_PRI(_v) ((_v) & 0xFF)
 #define ARC_VOTE_GET_SEC(_v) (((_v) >> 8) & 0xFF)
 #define ARC_VOTE_GET_VLVL(_v) (((_v) >> 16) & 0xFFFF)
@@ -2413,8 +2418,8 @@ static int a6xx_gmu_first_boot(struct adreno_device *adreno_dev)
 	if (ret)
 		goto gdsc_off;
 
-	/* Compare A630 RSC programming before firmware without moving PDC. */
-	if (adreno_is_a630(adreno_dev) &&
+	/* Explicit diagnostic comparison; normal boot retains native ordering. */
+	if (early_rsc_comparison && adreno_is_a630(adreno_dev) &&
 			!test_bit(GMU_PRIV_PDC_RSC_LOADED, &gmu->flags))
 		a6xx_load_rsc_ucode(adreno_dev);
 
@@ -2462,7 +2467,7 @@ static int a6xx_gmu_first_boot(struct adreno_device *adreno_dev)
 		if (ret)
 			goto err;
 
-		if (!adreno_is_a630(adreno_dev))
+		if (!early_rsc_comparison || !adreno_is_a630(adreno_dev))
 			a6xx_load_rsc_ucode(adreno_dev);
 		set_bit(GMU_PRIV_PDC_RSC_LOADED, &gmu->flags);
 	}
