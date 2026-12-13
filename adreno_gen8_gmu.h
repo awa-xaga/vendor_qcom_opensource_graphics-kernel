@@ -7,7 +7,7 @@
 #ifndef __ADRENO_GEN8_GMU_H
 #define __ADRENO_GEN8_GMU_H
 
-#include <linux/soc/qcom/qcom_aoss.h>
+#include <platform/linux/soc/qcom/qcom_aoss.h>
 
 #include "adreno_gen8_hfi.h"
 #include "kgsl_gmu_core.h"

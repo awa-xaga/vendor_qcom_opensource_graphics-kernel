@@ -5,8 +5,8 @@
  */
 
 #include <linux/types.h>
-#include <soc/qcom/cmd-db.h>
-#include <soc/qcom/tcs.h>
+#include <platform/soc/qcom/cmd-db.h>
+#include <platform/soc/qcom/tcs.h>
 
 #include "adreno.h"
 #include "adreno_gen8.h"

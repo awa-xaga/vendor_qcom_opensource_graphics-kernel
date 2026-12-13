@@ -12,10 +12,10 @@
 #include <linux/firmware.h>
 #include <linux/ktime.h>
 #include <linux/of_address.h>
-#include <linux/qcom_scm.h>
+#include <platform/linux/qcom_scm.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
-#include <linux/soc/qcom/mdt_loader.h>
+#include <platform/linux/soc/qcom/mdt_loader.h>
 #include <linux/string.h>
 #include <linux/version.h>
 #include <soc/qcom/minidump.h>

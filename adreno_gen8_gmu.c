@@ -17,9 +17,9 @@
 #include <linux/qcom-iommu-util.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
-#include <linux/soc/qcom/llcc-qcom.h>
+#include <platform/linux/soc/qcom/llcc-qcom.h>
 #include <linux/sysfs.h>
-#include <soc/qcom/cmd-db.h>
+#include <platform/soc/qcom/cmd-db.h>
 
 #include "adreno.h"
 #include "adreno_gen8.h"

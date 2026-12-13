@@ -6,8 +6,8 @@
 
 #include <linux/types.h>
 #include <asm/unaligned.h>
-#include <soc/qcom/cmd-db.h>
-#include <soc/qcom/tcs.h>
+#include <platform/soc/qcom/cmd-db.h>
+#include <platform/soc/qcom/tcs.h>
 
 #include "adreno.h"
 #include "adreno_a6xx.h"

@@ -6,7 +6,7 @@
 #ifndef __KGSL_IOMMU_H
 #define __KGSL_IOMMU_H
 
-#include <linux/adreno-smmu-priv.h>
+#include <platform/linux/adreno-smmu-priv.h>
 #include <linux/io-pgtable.h>
 /*
  * These defines control the address range for allocations that

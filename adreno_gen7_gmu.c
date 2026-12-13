@@ -19,7 +19,7 @@
 #include <linux/slab.h>
 #include <linux/sysfs.h>
 #include <linux/mailbox/qmp.h>
-#include <soc/qcom/cmd-db.h>
+#include <platform/soc/qcom/cmd-db.h>
 
 #include "adreno.h"
 #include "adreno_gen7.h"
