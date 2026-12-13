@@ -111,7 +111,7 @@ static void validate_pwrlevels(struct kgsl_device *device, u32 *ibs,
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	int i;
 
-	for (i = 0; i < pwr->num_pwrlevels - 1; i++) {
+	for (i = 0; i < pwr->num_pwrlevels; i++) {
 		struct kgsl_pwrlevel *pwrlevel = &pwr->pwrlevels[i];
 
 		if (pwrlevel->bus_freq >= count) {
@@ -144,8 +144,10 @@ u32 *kgsl_bus_get_table(struct platform_device *pdev,
 		const char *name, int *count)
 {
 	u32 *levels;
-	int i, num = of_property_count_elems_of_size(pdev->dev.of_node,
+	int i, ret, num = of_property_count_elems_of_size(pdev->dev.of_node,
 		name, sizeof(u32));
+
+	*count = 0;
 
 	/* If the bus wasn't specified, then build a static table */
 	if (num <= 0)
@@ -155,9 +157,14 @@ u32 *kgsl_bus_get_table(struct platform_device *pdev,
 	if (!levels)
 		return ERR_PTR(-ENOMEM);
 
-	for (i = 0; i < num; i++)
-		of_property_read_u32_index(pdev->dev.of_node,
+	for (i = 0; i < num; i++) {
+		ret = of_property_read_u32_index(pdev->dev.of_node,
 			name, i, &levels[i]);
+		if (ret) {
+			kfree(levels);
+			return ERR_PTR(ret);
+		}
+	}
 
 	*count = num;
 	return levels;
@@ -198,7 +205,9 @@ done:
 
 		kfree(pwr->ddr_table);
 		pwr->ddr_table = NULL;
-		return PTR_ERR(pwr->icc_path);
+		count = PTR_ERR(pwr->icc_path);
+		pwr->icc_path = NULL;
+		return count;
 	}
 
 	return 0;
@@ -208,6 +217,7 @@ void kgsl_bus_close(struct kgsl_device *device)
 {
 	kfree(device->pwrctrl.ddr_table);
 	device->pwrctrl.ddr_table = NULL;
-	icc_put(device->pwrctrl.icc_path);
+	if (!IS_ERR_OR_NULL(device->pwrctrl.icc_path))
+		icc_put(device->pwrctrl.icc_path);
 	device->pwrctrl.icc_path = NULL;
 }
