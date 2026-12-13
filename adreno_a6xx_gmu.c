@@ -2794,19 +2794,23 @@ static int a6xx_gmu_clk_probe(struct adreno_device *adreno_dev)
 		goto default_gmu_freq;
 
 	num_freqs = (tbl_size / sizeof(u32)) / 2;
-	if (num_freqs != ARRAY_SIZE(gmu->freqs))
-		goto default_gmu_freq;
+	if (tbl_size != sizeof(gmu->freqs) + sizeof(gmu->vlvls))
+		return -EINVAL;
 
 	for (i = 0; i < num_freqs; i++) {
 		offset = i * 2;
 		ret = of_property_read_u32_index(gmu->pdev->dev.of_node,
 			"qcom,gmu-freq-table", offset, &gmu->freqs[i]);
 		if (ret)
-			goto default_gmu_freq;
+			return ret;
 		ret = of_property_read_u32_index(gmu->pdev->dev.of_node,
 			"qcom,gmu-freq-table", offset + 1, &gmu->vlvls[i]);
 		if (ret)
-			goto default_gmu_freq;
+			return ret;
+		if (!gmu->freqs[i] || !gmu->vlvls[i] ||
+				(i && (gmu->freqs[i] <= gmu->freqs[i - 1] ||
+				gmu->vlvls[i] < gmu->vlvls[i - 1])))
+			return -EINVAL;
 	}
 	return 0;
 
@@ -2848,18 +2852,25 @@ void a6xx_gmu_remove(struct kgsl_device *device)
 
 	if (!IS_ERR_OR_NULL(gmu->mailbox.channel))
 		mbox_free_channel(gmu->mailbox.channel);
+	gmu->mailbox.channel = NULL;
 
 	adreno_dev->acd_enabled = false;
 
 	if (gmu->fw_image)
 		release_firmware(gmu->fw_image);
+	gmu->fw_image = NULL;
 
 	a6xx_free_gmu_globals(gmu);
 
 	vfree(gmu->itcm_shadow);
+	gmu->itcm_shadow = NULL;
 
-	kobject_put(&gmu->log_kobj);
-	kobject_put(&gmu->stats_kobj);
+	if (gmu->log_kobj.state_initialized)
+		kobject_put(&gmu->log_kobj);
+	if (gmu->stats_kobj.state_initialized)
+		kobject_put(&gmu->stats_kobj);
+	clear_bit(GMU_ENABLED, &device->gmu_core.flags);
+	device->gmu_core.dev_ops = NULL;
 }
 
 static int a6xx_gmu_iommu_fault_handler(struct iommu_domain *domain,
@@ -2974,8 +2985,10 @@ int a6xx_gmu_probe(struct kgsl_device *device,
 
 	/* Populates RPMh configurations */
 	ret = a6xx_build_rpmh_tables(adreno_dev);
-	if (ret)
+	if (ret) {
+		dev_err_probe(dev, ret, "Unable to build GMU RPMh tables\n");
 		goto error;
+	}
 
 	/* Set up GMU idle state */
 	if (ADRENO_FEATURE(adreno_dev, ADRENO_IFPC)) {
