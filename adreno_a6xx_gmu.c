@@ -2413,6 +2413,11 @@ static int a6xx_gmu_first_boot(struct adreno_device *adreno_dev)
 	if (ret)
 		goto gdsc_off;
 
+	/* Compare A630 RSC programming before firmware without moving PDC. */
+	if (adreno_is_a630(adreno_dev) &&
+			!test_bit(GMU_PRIV_PDC_RSC_LOADED, &gmu->flags))
+		a6xx_load_rsc_ucode(adreno_dev);
+
 	ret = a6xx_gmu_load_fw(adreno_dev);
 	if (ret)
 		goto clks_gdsc_off;
@@ -2457,7 +2462,8 @@ static int a6xx_gmu_first_boot(struct adreno_device *adreno_dev)
 		if (ret)
 			goto err;
 
-		a6xx_load_rsc_ucode(adreno_dev);
+		if (!adreno_is_a630(adreno_dev))
+			a6xx_load_rsc_ucode(adreno_dev);
 		set_bit(GMU_PRIV_PDC_RSC_LOADED, &gmu->flags);
 	}
 
