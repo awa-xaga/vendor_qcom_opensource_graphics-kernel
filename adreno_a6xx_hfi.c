@@ -238,11 +238,18 @@ int a6xx_receive_ack_cmd(struct a6xx_gmu_device *gmu, void *rcvd,
 	uint32_t *ack = rcvd;
 	uint32_t hdr = ack[0];
 	uint32_t req_hdr = ack[1];
+	bool match;
 
 	if (ret_cmd == NULL)
 		return -EINVAL;
 
-	if (CMP_HFI_ACK_HDR(ret_cmd->sent_hdr, req_hdr)) {
+	if (GMU_VER_MAJOR(gmu->ver.hfi) < 2)
+		match = MSG_HDR_GET_SEQNUM(ret_cmd->sent_hdr) ==
+			MSG_HDR_GET_SEQNUM(req_hdr);
+	else
+		match = CMP_HFI_ACK_HDR(ret_cmd->sent_hdr, req_hdr);
+
+	if (match) {
 		memcpy(&ret_cmd->results, ack, MSG_HDR_GET_SIZE(hdr) << 2);
 		return 0;
 	}
@@ -285,7 +292,12 @@ static int poll_gmu_reg(struct adreno_device *adreno_dev,
 		 * and GMU would wait for recovery.
 		 */
 		gmu_core_regread(device, A6XX_GMU_CM3_FW_INIT_RESULT, &val);
-		if (val & 0xE00) {
+		/*
+		 * Legacy A630/A615 firmware returns the boot magic 0xBABEFACE,
+		 * whose bits [11:9] overlap the reset status field. Do not
+		 * treat that legacy init result as an NMI.
+		 */
+		if ((val & 0xE00) && val != 0xBABEFACE) {
 			nmi = true;
 			break;
 		}
